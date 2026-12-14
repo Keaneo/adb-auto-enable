@@ -4,15 +4,17 @@ plugins {
 
 android {
     namespace = "eu.project_simple.adbautoenable"
-    compileSdk = 34
+    compileSdk = 36
+    buildFeatures { buildConfig = true }
+    testOptions { unitTests.isIncludeAndroidResources = true }
 
     defaultConfig {
-        applicationId = "eu.project_simple.adbautoenable"
-        // adb_wifi_enabled (Wireless debugging) and getWindowsOnAllDisplays() are API 30+
+        applicationId = "io.github.keaneo.adbautoenable"
+        // Wireless debugging was introduced in Android 11. Horizon OS targets Android 14.
         minSdk = 30
         targetSdk = 34
-        versionCode = (project.findProperty("versionCode") as String? ?: "3").toInt()
-        versionName = project.findProperty("versionName") as String? ?: "3.0.0"
+        versionCode = (project.findProperty("versionCode") as String? ?: "4").toInt()
+        versionName = project.findProperty("versionName") as String? ?: "3.1.0-quest"
     }
 
     signingConfigs {
@@ -42,7 +44,8 @@ android {
 }
 
 dependencies {
-    implementation("androidx.appcompat:appcompat:1.6.1")
-    implementation("com.google.android.material:material:1.11.0")
-    implementation("org.jmdns:jmdns:3.5.8")
+    implementation("androidx.appcompat:appcompat:1.7.1")
+    implementation("com.google.android.material:material:1.13.0")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.18.1")
 }

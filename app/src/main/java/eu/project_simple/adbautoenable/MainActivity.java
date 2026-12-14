@@ -1,24 +1,20 @@
 package eu.project_simple.adbautoenable;
 
 import android.Manifest;
-import android.app.ActivityManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
-import android.content.Context;
+import android.content.ComponentName;
 import android.content.Intent;
-import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.database.ContentObserver;
-import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
-import android.view.LayoutInflater;
+import android.service.quicksettings.TileService;
 import android.view.View;
-import android.util.Log;
-import android.widget.CompoundButton;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
@@ -26,430 +22,247 @@ import android.widget.Toast;
 
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
-import androidx.core.content.ContextCompat;
 
-import com.google.android.material.button.MaterialButton;
 import com.google.android.material.materialswitch.MaterialSwitch;
 
 import java.util.List;
 
 public class MainActivity extends AppCompatActivity {
-    private static final String PREFS_NAME = "ADBAutoEnablePrefs";
-    private static final String KEY_WATCHDOG_ENABLED = "watchdog_enabled";
+    private static final String ADB_WIFI = "adb_wifi_enabled";
+    private static final String ANDROID_SETTINGS = "com.android.settings";
 
-    // Views
-    private View cardPermissionWarning;
-    private View cardA11yWarning;
-    private TextView textPermCommand;
-    private TextView textA11yCommand;
-    private MaterialButton btnOpenA11ySettings;
+    private MaterialSwitch adbSwitch;
+    private MaterialSwitch autoSwitch;
+    private TextView deviceIp;
+    private ProgressBar progress;
+    private LinearLayout connections;
+    private TextView noEndpoints;
+    private View termux;
+    private AdbPortDiscovery discovery;
+    private boolean updating;
+    private boolean observing;
+    private boolean resumed;
+    private String primaryCommand;
 
-    private MaterialSwitch switchAdbWifi;
-    private TextView badgeAdbStatus;
-    private MaterialSwitch switchWatchdog;
-    private TextView badgeWatchdogStatus;
+    private final ContentObserver observer = new ContentObserver(new Handler(Looper.getMainLooper())) {
+        @Override public void onChange(boolean selfChange) {
+            if (resumed) refresh();
+        }
+    };
 
-    private TextView textDeviceIp;
-    private ProgressBar progressScanning;
-    private LinearLayout layoutEndpointsContainer;
-    private TextView textNoEndpoints;
-
-    private MaterialButton btnRefresh;
-    private MaterialButton btnOpenTermux;
-
-    // Helpers
-    private AdbPortDiscovery portDiscovery;
-    private ContentObserver adbSettingsObserver;
-    private SharedPreferences prefs;
-    private String primaryConnectCommand = null;
-    private boolean isUpdatingSwitches = false;
-
-    @Override
-    protected void onCreate(Bundle savedInstanceState) {
-        super.onCreate(savedInstanceState);
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
         setContentView(R.layout.activity_main);
+        discovery = new AdbPortDiscovery(this);
+        adbSwitch = findViewById(R.id.switchAdbWifi);
+        autoSwitch = findViewById(R.id.switchWatchdog);
+        deviceIp = findViewById(R.id.textDeviceIp);
+        progress = findViewById(R.id.progressScanning);
+        connections = findViewById(R.id.layoutEndpointsContainer);
+        noEndpoints = findViewById(R.id.textNoEndpoints);
+        termux = findViewById(R.id.btnOpenTermux);
 
-        prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        portDiscovery = new AdbPortDiscovery(this);
+        TextView version = findViewById(R.id.textVersion);
+        version.setText(getString(R.string.version_footer, getString(R.string.app_name),
+                BuildConfig.VERSION_NAME, Build.VERSION.RELEASE, Build.VERSION.SDK_INT));
+        TextView command = findViewById(R.id.textPermCommand);
+        command.setText(getString(R.string.perm_grant_cmd, getPackageName()));
+        command.setOnClickListener(v -> copy(command.getText().toString()));
 
-        initViews();
-        setupListeners();
-
-        AdbConfigService.setServiceStateListener(running -> runOnUiThread(this::updateUiStates));
-
-        // Start the watchdog service on first launch unless explicitly disabled
-        boolean watchdogPref = prefs.getBoolean(KEY_WATCHDOG_ENABLED, true);
-        if (watchdogPref && !isWatchdogRunning()) {
-            startWatchdogService();
-        }
-
-        // Request notification permission on Android 13+ (API 33+)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1001);
+        findViewById(R.id.btnRefresh).setOnClickListener(v -> refresh());
+        findViewById(R.id.btnOpenDeveloper).setOnClickListener(v -> openSettings(true));
+        findViewById(R.id.btnOpenSettings).setOnClickListener(v -> openSettings(false));
+        adbSwitch.setOnCheckedChangeListener((button, checked) -> {
+            if (!updating) changeWirelessDebugging(checked);
+        });
+        autoSwitch.setOnCheckedChangeListener((button, checked) -> {
+            if (updating) return;
+            if (checked) {
+                updateControls();
+                new AlertDialog.Builder(this)
+                        .setTitle(R.string.watchdog_title)
+                        .setMessage(R.string.watchdog_confirm)
+                        .setPositiveButton(R.string.enable, (dialog, which) -> enableAuto())
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .show();
+            } else {
+                disableAuto();
+                updateControls();
             }
+        });
+        termux.setOnClickListener(v -> {
+            if (primaryCommand == null) return;
+            copy(primaryCommand);
+            Intent launch = getPackageManager().getLaunchIntentForPackage("com.termux");
+            if (launch == null) toast(R.string.termux_unavailable);
+            else try { startActivity(launch); }
+            catch (RuntimeException unavailable) { toast(R.string.termux_unavailable); }
+        });
+    }
+
+    /** Android owns the debugging toggle, pairing code and every confirmation. */
+    private void openSettings(boolean developer) {
+        Intent intent = new Intent(developer ? Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS
+                : Settings.ACTION_SETTINGS).setPackage(ANDROID_SETTINGS);
+        if (developer) {
+            // Optional Android Settings scroll hint. Firmware may ignore it.
+            Bundle arguments = new Bundle();
+            arguments.putString(":settings:fragment_args_key", "toggle_adb_wireless");
+            intent.putExtra(":settings:show_fragment_args", arguments);
         }
-
-        setupSettingsObserver();
-    }
-
-    private void initViews() {
-        cardPermissionWarning = findViewById(R.id.cardPermissionWarning);
-        cardA11yWarning = findViewById(R.id.cardA11yWarning);
-        textPermCommand = findViewById(R.id.textPermCommand);
-        textA11yCommand = findViewById(R.id.textA11yCommand);
-        btnOpenA11ySettings = findViewById(R.id.btnOpenA11ySettings);
-
-        switchAdbWifi = findViewById(R.id.switchAdbWifi);
-        badgeAdbStatus = findViewById(R.id.badgeAdbStatus);
-        switchWatchdog = findViewById(R.id.switchWatchdog);
-        badgeWatchdogStatus = findViewById(R.id.badgeWatchdogStatus);
-
-        textDeviceIp = findViewById(R.id.textDeviceIp);
-        progressScanning = findViewById(R.id.progressScanning);
-        layoutEndpointsContainer = findViewById(R.id.layoutEndpointsContainer);
-        textNoEndpoints = findViewById(R.id.textNoEndpoints);
-
-        btnRefresh = findViewById(R.id.btnRefresh);
-        btnOpenTermux = findViewById(R.id.btnOpenTermux);
-
-        TextView textVersion = findViewById(R.id.textVersion);
-        textVersion.setText(getString(R.string.version_footer, getString(R.string.app_name), getVersionName()));
-    }
-
-    private String getVersionName() {
         try {
-            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-        } catch (PackageManager.NameNotFoundException e) {
-            return "";
-        }
-    }
-
-    private void setupListeners() {
-        // ADB Wireless Switch
-        switchAdbWifi.setOnCheckedChangeListener((buttonView, isChecked) -> {
-            if (isUpdatingSwitches) return;
-
-            if (!hasWriteSecureSettings()) {
-                isUpdatingSwitches = true;
-                buttonView.setChecked(!isChecked);
-                isUpdatingSwitches = false;
-                showPermissionDialog();
+            if (developer && intent.resolveActivity(getPackageManager()) == null) {
+                // Some builds expose the public Quick Settings preferences action instead.
+                intent = new Intent(TileService.ACTION_QS_TILE_PREFERENCES).setPackage(ANDROID_SETTINGS)
+                        .putExtra(Intent.EXTRA_COMPONENT_NAME, new ComponentName(ANDROID_SETTINGS,
+                                ANDROID_SETTINGS + ".development.qstile.DevelopmentTiles$WirelessDebugging"));
+            }
+            ResolveInfo result = getPackageManager().resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY);
+            if (result != null && result.activityInfo != null && result.activityInfo.exported
+                    && ANDROID_SETTINGS.equals(result.activityInfo.packageName)
+                    && !result.activityInfo.name.endsWith("DevelopmentSettingsDisabledActivity")) {
+                startActivity(intent);
+                if (!developer) toast(R.string.settings_fallback);
                 return;
             }
-
-            try {
-                if (isChecked) {
-                    Settings.Global.putInt(getContentResolver(), "adb_wifi_enabled", 1);
-                    // Also start watchdog service if enabled in prefs
-                    if (prefs.getBoolean(KEY_WATCHDOG_ENABLED, true) && !AdbConfigService.isRunning()) {
-                        startWatchdogService();
-                    }
-                    showToast(getString(R.string.adb_wireless_title) + " " + getString(R.string.status_enabled));
-                } else {
-                    // Stop watchdog first so it doesn't fight the user's manual action
-                    if (AdbConfigService.isRunning()) {
-                        stopWatchdogService();
-                    }
-                    Settings.Global.putInt(getContentResolver(), "adb_wifi_enabled", 0);
-                    showToast(getString(R.string.adb_wireless_title) + " " + getString(R.string.status_disabled));
-                }
-            } catch (Exception e) {
-                showToast("Error updating ADB setting: " + e.getMessage());
-            }
-
-            updateUiStates();
-            refreshEndpoints();
-        });
-
-        // Watchdog Service Switch
-        switchWatchdog.setOnCheckedChangeListener((buttonView, isChecked) -> {
-            if (isUpdatingSwitches) return;
-
-            prefs.edit().putBoolean(KEY_WATCHDOG_ENABLED, isChecked).apply();
-            if (isChecked) {
-                startWatchdogService();
-                showToast(getString(R.string.watchdog_title) + " " + getString(R.string.status_running));
-            } else {
-                stopWatchdogService();
-                showToast(getString(R.string.watchdog_title) + " " + getString(R.string.status_stopped));
-            }
-            updateUiStates();
-        });
-
-        // Refresh Button
-        btnRefresh.setOnClickListener(v -> {
-            showToast("Refreshing status…");
-            refreshAll();
-        });
-
-        // Tap Permission Command to Copy
-        textPermCommand.setOnClickListener(v -> {
-            copyToClipboard("ADB Command", getString(R.string.perm_grant_cmd));
-        });
-
-        // Tap Accessibility Command to Copy
-        textA11yCommand.setOnClickListener(v -> {
-            copyToClipboard("ADB Command", getString(R.string.a11y_enable_cmd));
-        });
-
-        // Open Accessibility Settings Button (Targeting standard AOSP settings on MetaOS)
-        btnOpenA11ySettings.setOnClickListener(v -> openAccessibilitySettings());
-
-        // Open in Termux Button
-        btnOpenTermux.setOnClickListener(v -> {
-            if (primaryConnectCommand != null) {
-                copyToClipboard("ADB Connect", primaryConnectCommand);
-            }
-            try {
-                Intent launchIntent = getPackageManager().getLaunchIntentForPackage("com.termux");
-                if (launchIntent != null) {
-                    startActivity(launchIntent);
-                }
-            } catch (Exception e) {
-                showToast("Could not launch Termux");
-            }
-        });
+        } catch (RuntimeException unavailable) {
+            // Some Horizon OS releases restrict access to the Android settings panel.
+        }
+        toast(R.string.settings_unavailable);
     }
 
-    private void setupSettingsObserver() {
-        adbSettingsObserver = new ContentObserver(new Handler(Looper.getMainLooper())) {
-            @Override
-            public void onChange(boolean selfChange) {
-                runOnUiThread(() -> {
-                    updateUiStates();
-                    refreshEndpoints();
-                });
-            }
-        };
-    }
-
-    @Override
-    protected void onResume() {
+    @Override protected void onResume() {
         super.onResume();
+        resumed = true;
+        AdbConfigService.setServiceStateListener(running -> updateControls());
         try {
-            getContentResolver().registerContentObserver(
-                    Settings.Global.getUriFor("adb_wifi_enabled"), false, adbSettingsObserver);
-        } catch (Exception ignored) {}
-
-        refreshAll();
+            getContentResolver().registerContentObserver(Settings.Global.getUriFor(ADB_WIFI), false, observer);
+            observing = true;
+        } catch (SecurityException unavailable) {
+            // Manual refresh and resume still update the display.
+        }
+        refresh();
     }
 
-    @Override
-    protected void onPause() {
-        super.onPause();
-        try {
-            getContentResolver().unregisterContentObserver(adbSettingsObserver);
-        } catch (Exception ignored) {}
-        portDiscovery.stopDiscovery();
-    }
-
-    @Override
-    protected void onDestroy() {
-        super.onDestroy();
+    @Override protected void onPause() {
+        resumed = false;
         AdbConfigService.setServiceStateListener(null);
+        if (observing) {
+            getContentResolver().unregisterContentObserver(observer);
+            observing = false;
+        }
+        discovery.stopDiscovery();
+        super.onPause();
     }
 
-    private void refreshAll() {
-        updateUiStates();
-        refreshEndpoints();
+    private void changeWirelessDebugging(boolean enabled) {
+        if (!enabled) disableAuto();
+        try {
+            if (!AdbConfigService.hasPermission(this)
+                    || !Settings.Global.putInt(getContentResolver(), ADB_WIFI, enabled ? 1 : 0)) {
+                toast(R.string.settings_error);
+            }
+        } catch (SecurityException denied) {
+            toast(R.string.settings_error);
+        }
+        refresh();
     }
 
-    private void updateUiStates() {
-        boolean hasPermission = hasWriteSecureSettings();
-        cardPermissionWarning.setVisibility(hasPermission ? View.GONE : View.VISIBLE);
-
-        if (hasPermission) {
-            AdbConfigService.ensureA11yEnabled(this);
-        }
-
-        boolean a11yActive = isAccessibilityActive();
-        cardA11yWarning.setVisibility(a11yActive ? View.GONE : View.VISIBLE);
-
-        int adbSetting = Settings.Global.getInt(getContentResolver(), "adb_wifi_enabled", 0);
-        boolean isAdbEnabled = (adbSetting == 1);
-
-        boolean isWatchdogRunning = isWatchdogRunning();
-
-        isUpdatingSwitches = true;
-        switchAdbWifi.setChecked(isAdbEnabled);
-        switchWatchdog.setChecked(isWatchdogRunning);
-        isUpdatingSwitches = false;
-
-        // ADB Status Badge
-        if (isAdbEnabled) {
-            badgeAdbStatus.setText(R.string.status_enabled);
-            badgeAdbStatus.setBackgroundResource(R.drawable.status_badge_green);
-            badgeAdbStatus.setTextColor(ContextCompat.getColor(this, R.color.status_green));
-        } else {
-            badgeAdbStatus.setText(R.string.status_disabled);
-            badgeAdbStatus.setBackgroundResource(R.drawable.status_badge_gray);
-            badgeAdbStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary));
-        }
-
-        // Watchdog Status Badge
-        if (isWatchdogRunning) {
-            badgeWatchdogStatus.setText(R.string.status_running);
-            badgeWatchdogStatus.setBackgroundResource(R.drawable.status_badge_green);
-            badgeWatchdogStatus.setTextColor(ContextCompat.getColor(this, R.color.status_green));
-        } else {
-            badgeWatchdogStatus.setText(R.string.status_stopped);
-            badgeWatchdogStatus.setBackgroundResource(R.drawable.status_badge_gray);
-            badgeWatchdogStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary));
-        }
-
-        // Termux visibility
-        boolean termuxInstalled = isTermuxInstalled();
-        btnOpenTermux.setVisibility(termuxInstalled ? View.VISIBLE : View.GONE);
-    }
-
-    private void refreshEndpoints() {
-        int adbSetting = Settings.Global.getInt(getContentResolver(), "adb_wifi_enabled", 0);
-        boolean isAdbEnabled = (adbSetting == 1);
-
-        if (!isAdbEnabled) {
-            String ip = AdbPortDiscovery.getLocalIpAddress();
-            textDeviceIp.setText(ip != null ? ip : getString(R.string.ip_not_connected));
-            progressScanning.setVisibility(View.GONE);
-            layoutEndpointsContainer.removeAllViews();
-            textNoEndpoints.setVisibility(View.VISIBLE);
-            textNoEndpoints.setText(R.string.ports_adb_disabled);
-            primaryConnectCommand = null;
+    private void enableAuto() {
+        if (!AdbConfigService.hasPermission(this)) {
+            toast(R.string.settings_error);
+            updateControls();
             return;
         }
-
-        progressScanning.setVisibility(View.VISIBLE);
-        portDiscovery.startDiscovery((ipAddress, endpoints, isScanning) -> {
-            progressScanning.setVisibility(isScanning ? View.VISIBLE : View.GONE);
-            textDeviceIp.setText(ipAddress != null ? ipAddress : getString(R.string.ip_not_connected));
-
-            layoutEndpointsContainer.removeAllViews();
-
-            if (endpoints != null && !endpoints.isEmpty()) {
-                textNoEndpoints.setVisibility(View.GONE);
-                primaryConnectCommand = endpoints.get(0).getConnectCommand();
-
-                LayoutInflater inflater = LayoutInflater.from(MainActivity.this);
-                for (AdbPortDiscovery.AdbEndpoint endpoint : endpoints) {
-                    View item = inflater.inflate(R.layout.item_adb_endpoint, layoutEndpointsContainer, false);
-                    TextView textAddress = item.findViewById(R.id.textEndpointAddress);
-                    TextView textType = item.findViewById(R.id.textEndpointType);
-
-                    textAddress.setText(endpoint.getDisplayAddress());
-                    textType.setText(endpoint.description);
-
-                    item.setOnClickListener(v -> copyToClipboard("ADB Endpoint", endpoint.getConnectCommand()));
-
-                    layoutEndpointsContainer.addView(item);
-                }
-            } else {
-                primaryConnectCommand = null;
-                textNoEndpoints.setVisibility(View.VISIBLE);
-                textNoEndpoints.setText(isScanning ? R.string.scanning_ports : R.string.no_ports_found);
-            }
-        });
-    }
-
-    private boolean hasWriteSecureSettings() {
-        return checkCallingOrSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS)
-                == PackageManager.PERMISSION_GRANTED;
-    }
-
-    private boolean isAccessibilityActive() {
-        if (AdbPopupAccessibilityService.isConnected()) {
-            return true;
-        }
-        try {
-            int a11yMaster = Settings.Secure.getInt(getContentResolver(), Settings.Secure.ACCESSIBILITY_ENABLED, 0);
-            if (a11yMaster != 1) return false;
-
-            String component = getPackageName() + "/" + AdbPopupAccessibilityService.class.getName();
-            String enabled = Settings.Secure.getString(getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
-            return enabled != null && enabled.contains(component);
-        } catch (Exception ignored) {
-            return false;
-        }
-    }
-
-    private boolean isTermuxInstalled() {
-        try {
-            getPackageManager().getPackageInfo("com.termux", 0);
-            return true;
-        } catch (PackageManager.NameNotFoundException e) {
-            return false;
-        }
-    }
-
-    private void startWatchdogService() {
+        AdbConfigService.setEnabled(this, true);
         try {
             startForegroundService(new Intent(this, AdbConfigService.class));
-        } catch (Exception e) {
-            Log.e("MainActivity", "Error starting watchdog service: " + e.getMessage(), e);
-        }
-    }
-
-    private void stopWatchdogService() {
-        try {
-            stopService(new Intent(this, AdbConfigService.class));
-        } catch (Exception e) {
-            Log.e("MainActivity", "Error stopping watchdog service: " + e.getMessage(), e);
-        }
-    }
-
-    private boolean isWatchdogRunning() {
-        if (AdbConfigService.isRunning()) return true;
-        ActivityManager manager = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
-        if (manager != null) {
-            List<ActivityManager.RunningServiceInfo> services = manager.getRunningServices(50);
-            if (services != null) {
-                for (ActivityManager.RunningServiceInfo s : services) {
-                    if (AdbConfigService.class.getName().equals(s.service.getClassName())) {
-                        return true;
-                    }
-                }
+            if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                    != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1001);
             }
+        } catch (IllegalStateException | SecurityException denied) {
+            disableAuto();
+            toast(R.string.watchdog_start_error);
         }
-        return false;
+        updateControls();
     }
 
-    private void openAccessibilitySettings() {
-        Intent intent = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
-        intent.setPackage("com.android.settings");
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+    private void disableAuto() {
+        AdbConfigService.setEnabled(this, false);
+        stopService(new Intent(this, AdbConfigService.class));
+    }
+
+    private int wirelessState() {
         try {
-            startActivity(intent);
-        } catch (Exception e) {
-            // Fallback without package specification if com.android.settings fails
-            try {
-                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            } catch (Exception ex) {
-                showToast("Could not open Accessibility settings: " + ex.getMessage());
-            }
+            return Settings.Global.getInt(getContentResolver(), ADB_WIFI, -1);
+        } catch (SecurityException unavailable) {
+            return -1;
         }
     }
 
-    private void showPermissionDialog() {
-        new AlertDialog.Builder(this)
-                .setTitle(R.string.perm_error_title)
-                .setMessage(getString(R.string.perm_error_desc) + "\n\n" + getString(R.string.perm_grant_cmd))
-                .setPositiveButton(R.string.copy_command, (dialog, which) -> {
-                    copyToClipboard("ADB Command", getString(R.string.perm_grant_cmd));
-                })
-                .setNegativeButton(android.R.string.cancel, null)
-                .show();
+    private void updateControls() {
+        boolean allowed = AdbConfigService.hasPermission(this);
+        findViewById(R.id.cardPermissionWarning).setVisibility(allowed ? View.GONE : View.VISIBLE);
+        findViewById(R.id.controls).setVisibility(allowed ? View.VISIBLE : View.GONE);
+        int state = wirelessState();
+        boolean enabled = AdbConfigService.isEnabled(this);
+        boolean running = enabled && AdbConfigService.isRunning();
+        updating = true;
+        adbSwitch.setChecked(state == 1);
+        adbSwitch.setEnabled(allowed && state >= 0);
+        autoSwitch.setChecked(enabled);
+        autoSwitch.setEnabled(allowed && (state >= 0 || enabled));
+        updating = false;
+        badge(R.id.badgeAdbStatus, state == 1, state < 0 ? R.string.status_unknown
+                : state == 1 ? R.string.status_enabled : R.string.status_disabled);
+        badge(R.id.badgeWatchdogStatus, running, running ? R.string.status_running
+                : enabled ? R.string.status_waiting : R.string.status_stopped);
     }
 
-    private void copyToClipboard(String label, String text) {
-        ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+    private void badge(int id, boolean active, int text) {
+        TextView badge = findViewById(id);
+        badge.setText(text);
+        badge.setBackgroundResource(active ? R.drawable.status_badge_green : R.drawable.status_badge_gray);
+        badge.setTextColor(getColor(active ? R.color.status_green : R.color.text_secondary));
+    }
+
+    private void refresh() {
+        updateControls();
+        // The global toggle describes wireless TLS only. Legacy TCP can be active independently.
+        discovery.startDiscovery(this::showConnections);
+    }
+
+    private void showConnections(String ip, List<AdbPortDiscovery.AdbEndpoint> endpoints, boolean scanning) {
+        progress.setVisibility(scanning ? View.VISIBLE : View.GONE);
+        deviceIp.setText(ip != null ? ip : getString(R.string.ip_not_connected));
+        connections.removeAllViews();
+        primaryCommand = endpoints.isEmpty() ? null : endpoints.get(0).getConnectCommand();
+        termux.setVisibility(primaryCommand != null && getPackageManager().getLaunchIntentForPackage("com.termux") != null
+                ? View.VISIBLE : View.GONE);
+        noEndpoints.setVisibility(endpoints.isEmpty() ? View.VISIBLE : View.GONE);
+        if (endpoints.isEmpty()) {
+            noEndpoints.setText(scanning ? R.string.scanning_ports : ip == null ? R.string.connect_wifi
+                    : wirelessState() == 0 ? R.string.ports_adb_disabled : R.string.no_ports_found);
+        }
+        for (AdbPortDiscovery.AdbEndpoint endpoint : endpoints) {
+            View item = getLayoutInflater().inflate(R.layout.item_adb_endpoint, connections, false);
+            ((TextView) item.findViewById(R.id.textEndpointAddress)).setText(endpoint.getDisplayAddress());
+            ((TextView) item.findViewById(R.id.textEndpointType)).setText(endpoint.description);
+            item.setOnClickListener(v -> copy(endpoint.getConnectCommand()));
+            connections.addView(item);
+        }
+    }
+
+    private void copy(String command) {
+        ClipboardManager clipboard = getSystemService(ClipboardManager.class);
         if (clipboard != null) {
-            ClipData clip = ClipData.newPlainText(label, text);
-            clipboard.setPrimaryClip(clip);
-            showToast(getString(R.string.copied_to_clipboard) + ": " + text);
+            clipboard.setPrimaryClip(ClipData.newPlainText("ADB", command));
+            if (Build.VERSION.SDK_INT < 33) toast(R.string.copied_to_clipboard);
         }
     }
 
-    private void showToast(String message) {
-        Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+    private void toast(int text) {
+        Toast.makeText(this, text, Toast.LENGTH_LONG).show();
     }
 }

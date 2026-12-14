@@ -1,45 +1,51 @@
 package eu.project_simple.adbautoenable;
 
 import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.LinkAddress;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.net.nsd.NsdManager;
 import android.net.nsd.NsdServiceInfo;
-import android.net.wifi.WifiManager;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
-import android.util.Log;
 
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
+import androidx.annotation.RequiresApi;
+
+import java.io.DataInputStream;
+import java.io.IOException;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
-import java.net.NetworkInterface;
 import java.net.Socket;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
-import javax.jmdns.JmDNS;
-import javax.jmdns.ServiceEvent;
-import javax.jmdns.ServiceInfo;
-import javax.jmdns.ServiceListener;
-
-/**
- * Discovers active ADB network endpoints:
- * - Local Wi-Fi IP address
- * - TCP/IP port 5555
- * - Android 11+ TLS Wireless Debugging dynamic ports via mDNS (JmDNS & NsdManager)
- * - Custom port in service.adb.tcp.port
- */
-public class AdbPortDiscovery {
-    private static final String TAG = "ADBAutoEnable.Discovery";
-    private static final long SCAN_TIMEOUT_MS = 3500;
+/** Short-lived discovery of connection endpoints on this headset's Wi-Fi interface only. */
+public final class AdbPortDiscovery {
+    private static final String TLS = "_adb-tls-connect._tcp";
+    private static final String LEGACY = "_adb._tcp";
+    private static final String TLS_LABEL = "Wireless debugging (TLS)";
+    private static final String LEGACY_LABEL = "ADB over TCP/IP";
+    private static final int CNXN = 0x4e584e43;
+    private static final int AUTH = 0x48545541;
+    private static final int STLS = 0x534c5453;
+    private static final int VERSION = 0x01000000;
+    private static final int HEADER_SIZE = 24;
+    private static final long SCAN_TIMEOUT_MS = 4500;
 
     public static class AdbEndpoint {
         public final String ip;
@@ -66,263 +72,279 @@ public class AdbPortDiscovery {
     }
 
     private final Context context;
-    private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private ExecutorService executor;
-    private final AtomicBoolean isScanning = new AtomicBoolean(false);
-
-    private WifiManager.MulticastLock multicastLock;
-    private JmDNS jmdns;
-    private ServiceListener jmdnsListener;
-    private NsdManager nsdManager;
-    private NsdManager.DiscoveryListener nsdListener;
-
-    private final Map<Integer, AdbEndpoint> endpointsMap = Collections.synchronizedMap(new LinkedHashMap<>());
-    private String currentIp;
-    private DiscoveryCallback activeCallback;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private volatile Scan active;
+    private DiscoveryCallback callback;
 
     public AdbPortDiscovery(Context context) {
         this.context = context.getApplicationContext();
     }
 
-    public static String getLocalIpAddress() {
-        try {
-            List<NetworkInterface> interfaces = Collections.list(NetworkInterface.getNetworkInterfaces());
-            // Try preferred Wi-Fi or Ethernet interfaces first
-            for (NetworkInterface intf : interfaces) {
-                if (!intf.isUp() || intf.isLoopback()) continue;
-                String name = intf.getName().toLowerCase(Locale.ROOT);
-                if (name.startsWith("wlan") || name.startsWith("eth") || name.startsWith("rndis")) {
-                    for (InetAddress addr : Collections.list(intf.getInetAddresses())) {
-                        if (!addr.isLoopbackAddress() && addr instanceof Inet4Address) {
-                            return addr.getHostAddress();
-                        }
-                    }
-                }
-            }
-            // Fallback to any non-loopback IPv4
-            for (NetworkInterface intf : interfaces) {
-                if (!intf.isUp() || intf.isLoopback()) continue;
-                for (InetAddress addr : Collections.list(intf.getInetAddresses())) {
-                    if (!addr.isLoopbackAddress() && addr instanceof Inet4Address) {
-                        return addr.getHostAddress();
-                    }
-                }
-            }
-        } catch (Exception e) {
-            Log.e(TAG, "Error obtaining local IP address", e);
-        }
-        return null;
-    }
-
-    public static boolean isPortOpen(String host, int port, int timeoutMs) {
-        try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress(host, port), timeoutMs);
-            Log.i(TAG, "Port " + port + " on " + host + " is OPEN");
-            return true;
-        } catch (Exception e) {
-            Log.d(TAG, "isPortOpen failed for " + host + ":" + port + " -> " + e.getMessage());
-            return false;
-        }
-    }
-
+    // Activity lifecycle methods call both entry points on the main thread.
     public void startDiscovery(DiscoveryCallback callback) {
         stopDiscovery();
-
-        this.activeCallback = callback;
-        this.endpointsMap.clear();
-        this.isScanning.set(true);
-
-        executor = Executors.newSingleThreadExecutor();
-        executor.execute(this::runDiscovery);
-    }
-
-    private void runDiscovery() {
-        currentIp = getLocalIpAddress();
-        if (currentIp == null) {
-            postResults(null, false);
-            isScanning.set(false);
-            return;
-        }
-
-        // Notify initial scanning state with IP
-        postResults(currentIp, true);
-
-        // 1. Check Standard TCP/IP Port 5555
-        if (isPortOpen("127.0.0.1", 5555, 300) || isPortOpen(currentIp, 5555, 300)) {
-            endpointsMap.put(5555, new AdbEndpoint(currentIp, 5555, "Standard TCP/IP"));
-            postResults(currentIp, true);
-        }
-
-        // 2. Check system property service.adb.tcp.port
-        checkSystemPropertyPort(currentIp);
-
-        // 3. Start mDNS discovery via JmDNS & NsdManager
-        startMdnsDiscovery(currentIp);
-
-        // Schedule scan termination after SCAN_TIMEOUT_MS
-        mainHandler.postDelayed(scanTimeoutRunnable, SCAN_TIMEOUT_MS);
-    }
-
-    private final Runnable scanTimeoutRunnable = () -> {
-        if (isScanning.get()) {
-            cleanupMdns();
-            isScanning.set(false);
-            postResults(currentIp, false);
-        }
-    };
-
-    private void checkSystemPropertyPort(String ip) {
-        try {
-            Process p = Runtime.getRuntime().exec("getprop service.adb.tcp.port");
-            try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
-                String line = r.readLine();
-                if (line != null && !line.trim().isEmpty()) {
-                    int customPort = Integer.parseInt(line.trim());
-                    if (customPort > 0 && !endpointsMap.containsKey(customPort)) {
-                        if (isPortOpen("127.0.0.1", customPort, 300) || isPortOpen(ip, customPort, 300)) {
-                            endpointsMap.put(customPort, new AdbEndpoint(ip, customPort, "TCP/IP Custom Port"));
-                            postResults(ip, true);
-                        }
-                    }
-                }
-            }
-        } catch (Exception ignored) {}
-    }
-
-    private void startMdnsDiscovery(String ip) {
-        try {
-            WifiManager wifi = (WifiManager) context.getSystemService(Context.WIFI_SERVICE);
-            if (wifi != null) {
-                multicastLock = wifi.createMulticastLock("ADBAutoEnableDiscovery");
-                multicastLock.setReferenceCounted(true);
-                multicastLock.acquire();
-            }
-
-            InetAddress inetAddr = InetAddress.getByName(ip);
-            jmdns = JmDNS.create(inetAddr, "ADBAutoEnable");
-
-            jmdnsListener = new ServiceListener() {
-                @Override
-                public void serviceAdded(ServiceEvent event) {
-                    if (jmdns != null) {
-                        try {
-                            jmdns.requestServiceInfo(event.getType(), event.getName(), 1000);
-                        } catch (Exception ignored) {}
-                    }
-                }
-
-                @Override
-                public void serviceRemoved(ServiceEvent event) {}
-
-                @Override
-                public void serviceResolved(ServiceEvent event) {
-                    ServiceInfo info = event.getInfo();
-                    if (info != null && info.getPort() > 0) {
-                        handlePortDiscovered(info.getPort(), "Wireless Debugging (TLS)");
-                    }
-                }
-            };
-
-            jmdns.addServiceListener("_adb-tls-connect._tcp.local.", jmdnsListener);
-        } catch (Throwable t) {
-            Log.w(TAG, "JmDNS discovery initialization: " + t.getMessage());
-        }
-
-        // Parallel NsdManager discovery as complementary detector
-        try {
-            nsdManager = (NsdManager) context.getSystemService(Context.NSD_SERVICE);
-            if (nsdManager != null) {
-                nsdListener = new NsdManager.DiscoveryListener() {
-                    @Override public void onStartDiscoveryFailed(String s, int i) {}
-                    @Override public void onStopDiscoveryFailed(String s, int i) {}
-                    @Override public void onDiscoveryStarted(String s) {}
-                    @Override public void onDiscoveryStopped(String s) {}
-                    @Override public void onServiceLost(NsdServiceInfo nsdServiceInfo) {}
-
-                    @Override
-                    public void onServiceFound(NsdServiceInfo serviceInfo) {
-                        try {
-                            nsdManager.resolveService(serviceInfo, new NsdManager.ResolveListener() {
-                                @Override public void onResolveFailed(NsdServiceInfo s, int i) {}
-                                @Override
-                                public void onServiceResolved(NsdServiceInfo resolved) {
-                                    if (resolved != null && resolved.getPort() > 0) {
-                                        handlePortDiscovered(resolved.getPort(), "Wireless Debugging (TLS)");
-                                    }
-                                }
-                            });
-                        } catch (Exception ignored) {}
-                    }
-                };
-                nsdManager.discoverServices("_adb-tls-connect._tcp", NsdManager.PROTOCOL_DNS_SD, nsdListener);
-            }
-        } catch (Throwable t) {
-            Log.w(TAG, "NsdManager discovery: " + t.getMessage());
-        }
-    }
-
-    private void handlePortDiscovered(int port, String desc) {
-        if (port <= 0 || port > 65535) return;
-        if (endpointsMap.containsKey(port)) return;
-
-        // Verify that the discovered port is actually open and listening
-        boolean isOpen = isPortOpen("127.0.0.1", port, 250) ||
-                (currentIp != null && isPortOpen(currentIp, port, 250));
-        if (!isOpen) {
-            Log.d(TAG, "Discarding stale/closed port from mDNS: " + port);
-            return;
-        }
-
-        Log.i(TAG, "Validated active open port: " + port + " (" + desc + ")");
-        endpointsMap.put(port, new AdbEndpoint(currentIp, port, desc));
-        postResults(currentIp, true);
-    }
-
-    private void postResults(String ip, boolean scanning) {
-        List<AdbEndpoint> list = new ArrayList<>(endpointsMap.values());
-        mainHandler.post(() -> {
-            if (activeCallback != null) {
-                activeCallback.onEndpointsDiscovered(ip, list, scanning);
-            }
-        });
-    }
-
-    private void cleanupMdns() {
-        try {
-            if (jmdns != null && jmdnsListener != null) {
-                jmdns.removeServiceListener("_adb-tls-connect._tcp.local.", jmdnsListener);
-            }
-        } catch (Exception ignored) {}
-
-        try {
-            if (jmdns != null) {
-                jmdns.close();
-                jmdns = null;
-            }
-        } catch (Exception ignored) {}
-
-        try {
-            if (nsdManager != null && nsdListener != null) {
-                nsdManager.stopServiceDiscovery(nsdListener);
-                nsdListener = null;
-            }
-        } catch (Exception ignored) {}
-
-        try {
-            if (multicastLock != null && multicastLock.isHeld()) {
-                multicastLock.release();
-                multicastLock = null;
-            }
-        } catch (Exception ignored) {}
+        this.callback = callback;
+        Scan scan = new Scan();
+        active = scan;
+        scan.worker.execute(scan::start);
     }
 
     public void stopDiscovery() {
-        mainHandler.removeCallbacks(scanTimeoutRunnable);
-        isScanning.set(false);
-        cleanupMdns();
-        if (executor != null && !executor.isShutdown()) {
-            executor.shutdownNow();
-            executor = null;
+        Scan scan = active;
+        active = null;
+        callback = null;
+        if (scan != null) scan.worker.execute(scan::finish);
+    }
+
+    private final class Scan {
+        // Serialize network callbacks and teardown. Android may dispatch late events after unregister.
+        final ScheduledThreadPoolExecutor worker = new ScheduledThreadPoolExecutor(
+                1, new ThreadPoolExecutor.DiscardPolicy());
+        final List<Runnable> cleanup = new ArrayList<>();
+        final Map<Integer, AdbEndpoint> endpoints = new LinkedHashMap<>();
+        final ArrayDeque<NsdServiceInfo> pending = new ArrayDeque<>();
+        Network wifi;
+        LinkProperties linkProperties;
+        InetAddress address;
+        NsdManager nsd;
+
+        void start() {
+            if (active != this) {
+                finish();
+                return;
+            }
+            publish(true);
+            worker.schedule(this::finish, SCAN_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            ConnectivityManager cm = context.getSystemService(ConnectivityManager.class);
+            NetworkRequest request = new NetworkRequest.Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    .build();
+            ConnectivityManager.NetworkCallback listener = new ConnectivityManager.NetworkCallback() {
+                @Override public void onLinkPropertiesChanged(Network network, LinkProperties properties) {
+                    worker.execute(() -> selectNetwork(network, properties));
+                }
+
+                @Override public void onLost(Network network) {
+                    worker.execute(() -> {
+                        if (network.equals(wifi)) disconnected();
+                    });
+                }
+            };
+            try {
+                cm.registerNetworkCallback(request, listener);
+                cleanup.add(() -> cm.unregisterNetworkCallback(listener));
+            } catch (RuntimeException unavailable) {
+                finish();
+            }
         }
+
+        void selectNetwork(Network network, LinkProperties properties) {
+            if (active != this) return;
+            if (wifi != null && !wifi.equals(network)) return;
+            linkProperties = properties;
+            if (wifi != null) {
+                if (!isLocal(address)) disconnected();
+                return;
+            }
+            for (LinkAddress link : properties.getLinkAddresses()) {
+                InetAddress ip = link.getAddress();
+                if (!(ip instanceof Inet4Address) || ip.isLoopbackAddress() || ip.isLinkLocalAddress()) continue;
+                wifi = network;
+                address = ip;
+                publish(true);
+
+                nsd = context.getSystemService(NsdManager.class);
+                if (nsd != null) {
+                    browse(TLS);
+                    browse(LEGACY);
+                }
+                // Classic TCP/IP is independent of the adb_wifi_enabled setting and may lack mDNS.
+                verify(5555);
+                return;
+            }
+        }
+
+        void disconnected() {
+            address = null;
+            endpoints.clear();
+            finish();
+        }
+
+        void browse(String type) {
+            NsdManager.DiscoveryListener listener = new NsdManager.DiscoveryListener() {
+                @Override public void onDiscoveryStarted(String s) {}
+                @Override public void onDiscoveryStopped(String s) {}
+                @Override public void onStartDiscoveryFailed(String s, int error) {}
+                @Override public void onStopDiscoveryFailed(String s, int error) {}
+                @Override public void onServiceLost(NsdServiceInfo info) {}
+
+                @Override public void onServiceFound(NsdServiceInfo info) {
+                    worker.execute(() -> {
+                        if (active != Scan.this || !isConnection(info)) return;
+                        if (Build.VERSION.SDK_INT >= 34) watch(info);
+                        else {
+                            // Older Android NSD implementations allow only one resolution at once.
+                            pending.add(info);
+                            if (pending.size() == 1) resolveNext();
+                        }
+                    });
+                }
+            };
+            try {
+                if (Build.VERSION.SDK_INT >= 33) {
+                    nsd.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, wifi, worker, listener);
+                } else {
+                    nsd.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, listener);
+                }
+                cleanup.add(() -> nsd.stopServiceDiscovery(listener));
+            } catch (RuntimeException unavailable) {
+                // Some headset builds disable NSD. The local legacy check can still succeed.
+            }
+        }
+
+        @RequiresApi(34)
+        void watch(NsdServiceInfo info) {
+            NsdManager.ServiceInfoCallback listener = new NsdManager.ServiceInfoCallback() {
+                private int port;
+
+                @Override public void onServiceInfoCallbackRegistrationFailed(int error) {}
+                @Override public void onServiceInfoCallbackUnregistered() {}
+                @Override public void onServiceLost() {
+                    if (endpoints.remove(port) != null) publish(true);
+                    port = 0;
+                }
+                @Override public void onServiceUpdated(NsdServiceInfo resolved) {
+                    if (!isConnection(resolved) || resolved.getHostAddresses().stream().noneMatch(Scan.this::isLocal)) {
+                        onServiceLost();
+                        return;
+                    }
+                    if (port != resolved.getPort()) onServiceLost();
+                    port = resolved.getPort();
+                    verify(port);
+                }
+            };
+            try {
+                nsd.registerServiceInfoCallback(info, worker, listener);
+                cleanup.add(() -> nsd.unregisterServiceInfoCallback(listener));
+            } catch (RuntimeException unavailable) {
+                // A service may have disappeared while its details were being requested.
+            }
+        }
+
+        @SuppressWarnings("deprecation") // API 30–33 lack registerServiceInfoCallback.
+        void resolveNext() {
+            if (active != this || pending.isEmpty()) return;
+            try {
+                nsd.resolveService(pending.element(), new NsdManager.ResolveListener() {
+                    @Override public void onResolveFailed(NsdServiceInfo service, int error) {
+                        worker.execute(() -> resolved(null));
+                    }
+
+                    @Override public void onServiceResolved(NsdServiceInfo service) {
+                        worker.execute(() -> resolved(service));
+                    }
+
+                    private void resolved(NsdServiceInfo service) {
+                        if (active != Scan.this) return;
+                        pending.remove();
+                        if (service != null && isConnection(service) && isLocal(service.getHost())) {
+                            verify(service.getPort());
+                        }
+                        resolveNext();
+                    }
+                });
+            } catch (RuntimeException unavailable) {
+                pending.remove();
+                worker.execute(this::resolveNext);
+            }
+        }
+
+        boolean isConnection(NsdServiceInfo service) {
+            if (Build.VERSION.SDK_INT >= 33 && service.getNetwork() != null
+                    && !wifi.equals(service.getNetwork())) return false;
+            return isConnectionType(service.getServiceType());
+        }
+
+        boolean isLocal(InetAddress host) {
+            // Some versions of NSD only return an IPv6 record. It must be on this same link.
+            return linkProperties.getLinkAddresses().stream().anyMatch(link -> link.getAddress().equals(host));
+        }
+
+        void verify(int port) {
+            if (active != this || port < 1 || port > 65535 || endpoints.containsKey(port)) return;
+            // Bind and connect to the same local address. Never connect to a host supplied by mDNS.
+            try (Socket socket = new Socket()) {
+                socket.bind(new InetSocketAddress(address, 0));
+                socket.connect(new InetSocketAddress(address, port), 300);
+                socket.setSoTimeout(350);
+                String kind = identifyAdb(socket);
+                if (kind == null) return;
+                endpoints.put(port, new AdbEndpoint(address.getHostAddress(), port, kind));
+                publish(true);
+            } catch (IOException | SecurityException unavailable) {
+                // A cached service advertisement does not guarantee a live listener.
+            }
+        }
+
+        void publish(boolean scanning) {
+            String ip = address == null ? null : address.getHostAddress();
+            List<AdbEndpoint> snapshot = new ArrayList<>(endpoints.values());
+            snapshot.sort((a, b) -> Boolean.compare(TLS_LABEL.equals(b.description), TLS_LABEL.equals(a.description)));
+            main.post(() -> {
+                if (active != this) return;
+                DiscoveryCallback target = callback;
+                if (!scanning) {
+                    active = null;
+                    callback = null;
+                }
+                target.onEndpointsDiscovered(ip, snapshot, scanning);
+            });
+        }
+
+        void finish() {
+            for (Runnable action : cleanup) {
+                try { action.run(); }
+                catch (RuntimeException ignored) { } // Registration failed or Android already stopped it.
+            }
+            cleanup.clear();
+            worker.shutdownNow();
+            if (active == this) publish(false);
+        }
+    }
+
+    static boolean isConnectionType(String type) {
+        if (type == null) return false;
+        String normalized = type.toLowerCase(Locale.ROOT).replaceFirst("^\\.", "").replaceFirst("(\\.local)?\\.?$", "");
+        return TLS.equals(normalized) || LEGACY.equals(normalized);
+    }
+
+    // A TCP accept alone could be an unrelated app. Exchange only the initial ADB transport
+    // greeting and stop before authentication, pairing or any shell command.
+    private static String identifyAdb(Socket socket) throws IOException {
+        byte[] banner = "host::".getBytes(StandardCharsets.US_ASCII);
+        int checksum = 0;
+        for (byte value : banner) checksum += value;
+        byte[] greeting = ByteBuffer.allocate(HEADER_SIZE + banner.length).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(CNXN).putInt(VERSION).putInt(256 * 1024)
+                .putInt(banner.length).putInt(checksum).putInt(~CNXN).put(banner).array();
+        socket.getOutputStream().write(greeting);
+        byte[] reply = new byte[HEADER_SIZE];
+        new DataInputStream(socket.getInputStream()).readFully(reply);
+        return classifyReply(reply);
+    }
+
+    static String classifyReply(byte[] reply) {
+        if (reply == null || reply.length != HEADER_SIZE) return null;
+        ByteBuffer header = ByteBuffer.wrap(reply).order(ByteOrder.LITTLE_ENDIAN);
+        int command = header.getInt();
+        int arg0 = header.getInt();
+        int arg1 = header.getInt();
+        int length = header.getInt();
+        if (header.getInt(20) != ~command) return null;
+        if (command == STLS && arg0 >= VERSION && arg1 == 0 && length == 0) return TLS_LABEL;
+        if (command == AUTH && arg0 == 1 && arg1 == 0 && length == 20) return LEGACY_LABEL;
+        if (command == CNXN && arg0 >= VERSION && arg1 >= 4096 && length > 0 && length <= 4096) return LEGACY_LABEL;
+        return null;
     }
 }

@@ -1,51 +1,46 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">ADB Auto-Enable</string>
-    <string name="accessibility_service_description">Auto-clicks the wireless-ADB trust popup on boot so no user action is needed.</string>
-
-    <!-- Main UI -->
-    <string name="app_subtitle">Wireless ADB Manager &amp; Watchdog</string>
+    <string name="app_name">ADB Auto-Enable · Quest</string>
+    <string name="app_subtitle">Wireless debugging for this headset</string>
     <string name="refresh">Refresh</string>
 
-    <!-- ADB Wireless -->
-    <string name="adb_wireless_title">Wireless ADB</string>
-    <string name="adb_wireless_desc">Enable wireless debugging on this device</string>
-    <string name="status_enabled">Enabled</string>
-    <string name="status_disabled">Disabled</string>
+    <string name="pair_title">Pair this headset</string>
+    <string name="pair_desc">On a trusted Wi-Fi network, open Developer options and select Wireless debugging. Turn it on and approve the network in the headset. Choose Pair device with pairing code, then enter the pairing address and code on your PC.</string>
+    <string name="pair_note">The pairing code expires. After pairing, use the separate connection port shown below or on the main Wireless debugging screen.</string>
+    <string name="open_developer">Open Developer options</string>
+    <string name="settings_unavailable">Developer options are unavailable. Check Developer Mode in the Meta Horizon phone app. This firmware may hide Wireless debugging.</string>
+    <string name="open_settings">Open Android settings</string>
+    <string name="settings_fallback">Look under System → Developer options → Wireless debugging.</string>
 
-    <!-- Watchdog -->
-    <string name="watchdog_title">Auto-Enable Watchdog</string>
-    <string name="watchdog_desc">Monitors network &amp; settings to automatically keep Wireless ADB active</string>
+    <string name="adb_wireless_title">Wireless debugging</string>
+    <string name="adb_wireless_desc">Android may ask you to approve this network.</string>
+    <string name="status_enabled">On</string>
+    <string name="status_disabled">Off</string>
+    <string name="status_unknown">Unavailable</string>
+    <string name="settings_error">Android did not allow the change. Check Developer Mode and the settings permission.</string>
+    <string name="watchdog_title">Auto-enable</string>
+    <string name="watchdog_desc">Request wireless debugging after startup or Wi-Fi reconnection.</string>
+    <string name="watchdog_confirm">Use only on trusted networks. Android may ask you to approve a network. Turning off wireless debugging on an active connection also stops auto-enable.</string>
+    <string name="watchdog_start_error">Android could not start auto-enable. Check permissions and try again with the app open.</string>
     <string name="status_running">Running</string>
     <string name="status_stopped">Stopped</string>
+    <string name="status_waiting">Pending</string>
+    <string name="enable">Enable</string>
 
-    <!-- Network & Ports -->
-    <string name="connection_info_title">Network &amp; Ports</string>
-    <string name="ip_address_label">Device IP:</string>
-    <string name="ip_not_connected">Wi-Fi Disconnected</string>
-    <string name="scanning_ports">Scanning for ADB ports…</string>
-    <string name="no_ports_found">No active ADB ports detected</string>
-    <string name="ports_adb_disabled">Wireless ADB is disabled. Enable it above to listen for connections.</string>
-    <string name="copy_command">Copy Command</string>
-    <string name="copied_to_clipboard">Copied to clipboard</string>
-
-    <!-- Permissions Error Banner (Red) -->
-    <string name="perm_error_title">Permission Required (WRITE_SECURE_SETTINGS)</string>
-    <string name="perm_error_desc">WRITE_SECURE_SETTINGS is not granted. This permission is required to enable wireless ADB and auto-configure accessibility. Connect the device via USB to a computer and run:</string>
-    <string name="perm_grant_cmd">adb shell pm grant eu.project_simple.adbautoenable android.permission.WRITE_SECURE_SETTINGS</string>
-
-    <!-- Accessibility Banner (Amber Warning) -->
-    <string name="a11y_warning_title">Accessibility Not Configured</string>
-    <string name="a11y_warning_desc">The auto-click accessibility service is disabled. It is required to automatically dismiss the Meta Quest trust dialog on boot.\n\nMetaOS hides standard accessibility settings. You can open the AOSP settings window or run the ADB command below:</string>
-    <string name="a11y_enable_cmd">adb shell "settings put secure enabled_accessibility_services eu.project_simple.adbautoenable/eu.project_simple.adbautoenable.AdbPopupAccessibilityService &amp;&amp; settings put secure accessibility_enabled 1"</string>
-    <string name="btn_open_a11y_settings">Open Accessibility Settings</string>
-
-    <!-- Quick Actions -->
-    <string name="open_termux">Open in Termux</string>
-
-    <!-- Footer: project & partners -->
-    <string name="partners_title">SIMPLE project is co-funded by:</string>
-    <string name="version_footer">%1$s %2$s · Part of the SIMPLE project</string>
+    <string name="connection_info_title">Connection addresses</string>
+    <string name="ip_not_connected">No Wi-Fi address</string>
+    <string name="scanning_ports">Checking this headset…</string>
+    <string name="no_ports_found">No connection port detected. Check the IP and port on the Wireless debugging screen. Port 5555 is optional.</string>
+    <string name="ports_adb_disabled">Turn on Wireless debugging in Developer options and refresh.</string>
+    <string name="connect_wifi">Join the same trusted Wi-Fi network as your PC, then refresh.</string>
+    <string name="copied_to_clipboard">Command copied</string>
+    <string name="perm_title">Optional automatic setup</string>
+    <string name="perm_desc">After pairing, you can grant this app permission to change system settings. This enables the switches for wireless debugging and automatic reconnection. Run the command on a PC with only this headset connected to ADB.</string>
+    <string name="perm_grant_cmd">adb shell pm grant %1$s android.permission.WRITE_SECURE_SETTINGS</string>
+    <string name="open_termux">Copy connection command and open Termux</string>
+    <string name="termux_unavailable">Unable to open Termux.</string>
+    <string name="partners_title">Original SIMPLE project partners</string>
+    <string name="version_footer">%1$s %2$s · Android %3$s (API %4$d)</string>
     <string name="logo_simple_desc">SIMPLE project logo</string>
     <string name="logo_eu_desc">Co-funded by the European Union</string>
     <string name="logo_ird_desc">IRD, French National Research Institute for Sustainable Development</string>

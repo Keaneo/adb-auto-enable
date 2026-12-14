@@ -64,88 +64,149 @@
                 app:iconTint="@color/text_primary" />
         </LinearLayout>
 
-        <!-- Error Card: Missing WRITE_SECURE_SETTINGS -->
-        <LinearLayout
-            android:id="@+id/cardPermissionWarning"
-            style="@style/Card"
-            android:layout_marginTop="20dp"
-            android:background="@drawable/card_error_background"
-            android:visibility="gone"
-            tools:visibility="visible">
-
+        <LinearLayout style="@style/Card">
             <TextView
                 style="@style/CardTitle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:drawablePadding="8dp"
-                android:gravity="center_vertical"
-                android:text="@string/perm_error_title"
-                android:textColor="@color/status_red"
-                android:textSize="16sp"
-                app:drawableStartCompat="@drawable/ic_error" />
+                android:text="@string/pair_title" />
 
             <TextView
                 style="@style/CardBody"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:text="@string/perm_error_desc" />
+                android:text="@string/pair_desc" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnOpenDeveloper"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:minHeight="52dp"
+                android:text="@string/open_developer"
+                app:icon="@drawable/ic_settings"
+                app:iconGravity="textStart" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnOpenSettings"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:minHeight="52dp"
+                android:text="@string/open_settings" />
+
+            <TextView
+                style="@style/CardBody"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="@string/pair_note" />
+        </LinearLayout>
+
+        <!-- Card: Network & Ports -->
+        <LinearLayout style="@style/Card">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    style="@style/CardTitle"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/connection_info_title" />
+
+                <ProgressBar
+                    android:id="@+id/progressScanning"
+                    style="?android:attr/progressBarStyleSmall"
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:indeterminate="true"
+                    android:indeterminateTint="@color/primary"
+                    android:visibility="gone"
+                    tools:visibility="visible" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/textDeviceIp"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:drawablePadding="8dp"
+                android:fontFamily="monospace"
+                android:gravity="center_vertical"
+                android:textColor="@color/text_primary"
+                android:textSize="15sp"
+                android:textStyle="bold"
+                app:drawableStartCompat="@drawable/ic_wifi"
+                tools:text="192.168.1.50" />
+
+            <LinearLayout
+                android:id="@+id/layoutEndpointsContainer"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:orientation="vertical" />
+
+            <TextView
+                android:id="@+id/textNoEndpoints"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:text="@string/scanning_ports"
+                android:textColor="@color/text_muted"
+                android:textSize="13sp" />
+
+            <!-- Visible only when Termux is installed -->
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnOpenTermux"
+                style="@style/Widget.Material3.Button.TonalButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:minHeight="48dp"
+                android:text="@string/open_termux"
+                android:textSize="13sp"
+                android:visibility="gone"
+                app:icon="@drawable/ic_terminal"
+                app:iconSize="18dp"
+                tools:visibility="visible" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/cardPermissionWarning"
+            style="@style/Card"
+            android:visibility="gone"
+            tools:visibility="visible">
+            <TextView
+                style="@style/CardTitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/perm_title" />
+
+            <TextView
+                style="@style/CardBody"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="@string/perm_desc" />
 
             <TextView
                 android:id="@+id/textPermCommand"
                 style="@style/CodeBox"
-                android:text="@string/perm_grant_cmd"
-                android:textColor="@color/status_red" />
-        </LinearLayout>
-
-        <!-- Warning Card: Inactive Accessibility Service -->
-        <LinearLayout
-            android:id="@+id/cardA11yWarning"
-            style="@style/Card"
-            android:background="@drawable/card_warning_background"
-            android:visibility="gone"
-            tools:visibility="visible">
-
-            <TextView
-                style="@style/CardTitle"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:drawablePadding="8dp"
-                android:gravity="center_vertical"
-                android:text="@string/a11y_warning_title"
-                android:textColor="@color/status_amber"
-                android:textSize="16sp"
-                app:drawableStartCompat="@drawable/ic_warning" />
-
-            <TextView
-                style="@style/CardBody"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:text="@string/a11y_warning_desc" />
-
-            <TextView
-                android:id="@+id/textA11yCommand"
-                style="@style/CodeBox"
-                android:text="@string/a11y_enable_cmd"
-                android:textColor="@color/primary" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnOpenA11ySettings"
-                style="@style/Widget.Material3.Button.OutlinedButton"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:minHeight="44dp"
-                android:text="@string/btn_open_a11y_settings"
-                android:textSize="13sp"
-                app:icon="@drawable/ic_settings"
-                app:iconGravity="textStart"
-                app:iconSize="18dp" />
+                android:textColor="@color/primary"
+                android:minHeight="48dp" />
         </LinearLayout>
 
         <!-- Card: Controls & Status -->
         <LinearLayout
+            android:id="@+id/controls"
+            android:visibility="gone"
+            tools:visibility="visible"
             style="@style/Card"
             android:layout_marginTop="20dp">
 
@@ -197,6 +258,7 @@
 
                 <com.google.android.material.materialswitch.MaterialSwitch
                     android:id="@+id/switchAdbWifi"
+                    android:contentDescription="@string/adb_wireless_title"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:minWidth="48dp"
@@ -256,86 +318,13 @@
 
                 <com.google.android.material.materialswitch.MaterialSwitch
                     android:id="@+id/switchWatchdog"
+                    android:contentDescription="@string/watchdog_title"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:minWidth="48dp"
                     android:minHeight="48dp"
                     android:saveEnabled="false" />
             </LinearLayout>
-        </LinearLayout>
-
-        <!-- Card: Network & Ports -->
-        <LinearLayout style="@style/Card">
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <TextView
-                    style="@style/CardTitle"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="@string/connection_info_title" />
-
-                <ProgressBar
-                    android:id="@+id/progressScanning"
-                    style="?android:attr/progressBarStyleSmall"
-                    android:layout_width="20dp"
-                    android:layout_height="20dp"
-                    android:indeterminate="true"
-                    android:indeterminateTint="@color/primary"
-                    android:visibility="gone"
-                    tools:visibility="visible" />
-            </LinearLayout>
-
-            <TextView
-                android:id="@+id/textDeviceIp"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:contentDescription="@string/ip_address_label"
-                android:drawablePadding="8dp"
-                android:fontFamily="monospace"
-                android:gravity="center_vertical"
-                android:textColor="@color/text_primary"
-                android:textSize="15sp"
-                android:textStyle="bold"
-                app:drawableStartCompat="@drawable/ic_wifi"
-                tools:text="192.168.1.50" />
-
-            <LinearLayout
-                android:id="@+id/layoutEndpointsContainer"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:orientation="vertical" />
-
-            <TextView
-                android:id="@+id/textNoEndpoints"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:text="@string/scanning_ports"
-                android:textColor="@color/text_muted"
-                android:textSize="13sp" />
-
-            <!-- Visible only when Termux is installed -->
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnOpenTermux"
-                style="@style/Widget.Material3.Button.TonalButton"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="14dp"
-                android:minHeight="48dp"
-                android:text="@string/open_termux"
-                android:textSize="13sp"
-                android:visibility="gone"
-                app:icon="@drawable/ic_terminal"
-                app:iconSize="18dp"
-                tools:visibility="visible" />
         </LinearLayout>
 
         <!-- Footer: project partners & version -->
@@ -353,7 +342,7 @@
             android:gravity="center"
             android:textColor="@color/text_muted"
             android:textSize="12sp"
-            tools:text="ADB Auto-Enable 2.1.0 · Part of the SIMPLE project" />
+            tools:text="ADB Auto-Enable · Quest 3.1.0 · Android 14 (API 34)" />
 
     </LinearLayout>
 

@@ -4,3 +4,6 @@ build/
 *.iml 
 local.properties 
 *.jks
+.signing/
+*.keystore
+*.apk

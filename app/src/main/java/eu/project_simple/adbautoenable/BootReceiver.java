@@ -6,18 +6,18 @@ import android.content.Intent;
 import android.util.Log;
 
 public class BootReceiver extends BroadcastReceiver {
-    private static final String TAG = "ADBAutoEnable";
-
     @Override
     public void onReceive(Context context, Intent intent) {
-        String action = intent.getAction();
-        Log.i(TAG, "Received broadcast: " + action);
-
-        if (Intent.ACTION_BOOT_COMPLETED.equals(action)) {
-            Log.i(TAG, "Boot event detected, starting ADB configuration service...");
+        if (!Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) return;
+        if (!AdbConfigService.canRun(context)) {
+            if (AdbConfigService.isEnabled(context)) AdbConfigService.setEnabled(context, false);
+            return;
+        }
+        try {
             context.startForegroundService(new Intent(context, AdbConfigService.class));
-        } else {
-            Log.i(TAG, "Ignoring broadcast: " + action);
+        } catch (IllegalStateException | SecurityException e) {
+            AdbConfigService.setEnabled(context, false);
+            Log.w("ADBAutoEnable", "Android declined watchdog startup at boot", e);
         }
     }
 }

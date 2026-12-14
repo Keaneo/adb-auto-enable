@@ -25,13 +25,5 @@
     <color name="status_green_bg">#1A7ED15B</color>
     <color name="status_green_stroke">#407ED15B</color>
 
-    <color name="status_amber">#F5B53D</color>
-    <color name="status_amber_bg">#1AF5B53D</color>
-    <color name="status_amber_stroke">#40F5B53D</color>
-
-    <color name="status_red">#F06464</color>
-    <color name="status_red_bg">#1AF06464</color>
-    <color name="status_red_stroke">#40F06464</color>
-
     <color name="status_gray_bg">#1A9AA6B2</color>
 </resources>

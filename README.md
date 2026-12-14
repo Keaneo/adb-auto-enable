@@ -1,148 +1,46 @@
-# adb-auto-enable
+# ADB Auto-Enable for Quest
 
-Automatically keeps wireless ADB debugging enabled on Meta Quest devices — no root required.
+This is an independent fork of [project-SIMPLE/adb-auto-enable](https://github.com/project-SIMPLE/adb-auto-enable). It helps you open Android’s wireless debugging settings, find this headset’s connection address and optionally request wireless debugging again after startup or Wi-Fi reconnection.
 
-> **Security notice:** Wireless ADB provides full shell access to the device. Only use this on isolated, trusted networks. Never expose port 5555 to the internet or untrusted networks.
+**First connection** — The app must already be installed on the headset through a deployment method you control. A PC cannot turn on a closed ADB listener remotely. The app can request Android’s Developer options panel, but some Horizon OS builds hide it or omit Wireless debugging. No settings permission is needed to try the panel or see connection addresses.
 
-![application screenshot](.github/screenshot.jpg)
+## Pair over Wi-Fi
 
-## How it works
+1. Enable [Developer Mode](https://developers.meta.com/vr/documentation/native/android/mobile-device-setup/) for the headset in the Meta Horizon phone app. Connect the headset and PC to the same trusted Wi-Fi network.
+2. Launch **ADB Auto-Enable · Quest** and select **Open Developer options**. If the panel does not open, try **Open Android settings** and look under **System → Developer options**.
+3. If available, open **Wireless debugging** and turn it on. Make your own decision about trusting the network. Select **Pair device with pairing code** and keep the dialog visible.
+4. On the PC, use **Pair over Wi-Fi** in Quest Installer, or run `adb pair IP:PAIRING_PORT` using [Android SDK Platform-Tools](https://developer.android.com/tools/adb). Enter the temporary code when prompted.
+5. The PC may connect automatically. Otherwise use **Connect by IP** or `adb connect IP:CONNECTION_PORT`. Use the separate address from the main Wireless debugging screen. The headset app’s **Refresh** button checks for live connection ports on its Wi-Fi interface.
+6. Verify `adb devices -l` lists the expected Quest as `device` before installing an APK.
 
-- **On boot:** `BootReceiver` catches `BOOT_COMPLETED` and starts the watchdog service.
-- **Settings observer:** Watches the `adb_wifi_enabled` global setting. Any change to `0` is immediately reversed.
-- **Network callback:** Re-enforces ADB on every WiFi connection and validation event (covers network changes and reconnects).
-- **Periodic watchdog:** Fallback check every 60 seconds in case the above hooks are missed.
-- **Debounce:** A 500 ms guard prevents rapid-fire re-triggering.
-- **VrUsb popup (Meta Quest):** The accessibility service detects the "VrUsb" trust dialog by window title and clicks its "Always allow on this network" button (`android:id/button3`) through an accessibility node action, fully automatically. It listens to window events only and does not intercept input.
+If this firmware exposes neither setting, the fork cannot establish initial trust. Use an existing authorized ADB session or [Meta’s documented setup procedure](https://developers.meta.com/vr/documentation/native/android/ts-adb/). A bare IP often defaults to TCP port 5555, which can refuse connections even while Android’s secure wireless debugging is available on a different port.
 
-## Requirements
+## Optional automatic setup
 
-- Meta Quest on Android 11 (API 30) or later (tested on Meta Quest 3, and on several firmware versions)
-- `WRITE_SECURE_SETTINGS` permission granted once via ADB from a PC (see Setup)
-  - `adb shell pm grant eu.project_simple.adbautoenable android.permission.WRITE_SECURE_SETTINGS`
-- Accessibility service enabled on the headset
-  - The application self-configure it once the `WRITE_SECURE_SETTINGS` permission is granted
+Only grant the app settings access if you want automatic re-enabling. The permission is powerful. Use it only with a build you trust. After connecting to your headset, substitute its exact ADB serial for `SERIAL` and run the following command on your PC.
 
-## Setup
-
-### 1. Install the application
-
-Download a pre-built APK from [Releases](https://github.com/project-SIMPLE/adb-auto-enable/releases). 
-
-<details>
-<summary>(advanced) Building the application</summary>
-
-Building requires JDK 17 or 21 (Gradle 8.13 does not run on newer JDKs). If your default JDK is newer, point Gradle to a supported one in `~/.gradle/gradle.properties` with `org.gradle.java.home=/path/to/jdk-21`.
-
-```bash
-git clone https://github.com/project-SIMPLE/adb-auto-enable.git
-cd adb-auto-enable
-./gradlew assembleDebug
-adb install app/build/outputs/apk/debug/app-debug.apk
+```sh
+adb -s SERIAL shell pm grant io.github.keaneo.adbautoenable android.permission.WRITE_SECURE_SETTINGS
 ```
 
-Release builds (`./gradlew assembleRelease`) are signed and need `KEYSTORE_FILE`, `KEYSTORE_PASSWORD`, `KEY_ALIAS` and `KEY_PASSWORD` set in the environment.
+Return to the app and refresh. Turn on **Auto-enable** and confirm. The service requests debugging once when Wi-Fi connects, including after boot. Android controls network trust and PC pairing. The app never clicks through a security dialog. A foreground notification shows when the service is active if notification permission is granted.
 
-</details>
+To stop automatic requests, turn off **Auto-enable**. To also stop wireless debugging, turn off **Wireless debugging**. To remove the permission, disable auto-enable first, then use an authorized ADB connection.
 
-### 2. Grant WRITE_SECURE_SETTINGS (Required)
-
-This permission enables the app to turn on wireless debugging and auto-configure accessibility settings. Connect your device via USB to a PC and run:
-
-```bash
-adb shell pm grant eu.project_simple.adbautoenable android.permission.WRITE_SECURE_SETTINGS
+```sh
+adb -s SERIAL shell pm revoke io.github.keaneo.adbautoenable android.permission.WRITE_SECURE_SETTINGS
 ```
 
-### 3. Accessibility Service Configuration
+The fork uses the separate package ID `io.github.keaneo.adbautoenable`. It can coexist with upstream, but disable the upstream watchdog and accessibility service before testing to avoid conflicting settings changes.
 
-The accessibility service automatically detects and clicks the Meta Quest "VrUsb" wireless-ADB trust dialog on boot.
+## Build and verification
 
-> [!NOTE]
-> **MetaOS / Horizon OS Behavior:** Meta replaces the standard Android Settings app with a VR panel (`com.oculus.panelapp.settings`) that hides third-party accessibility services.
->
-> - **Automatic Setup (Recommended):** Once `WRITE_SECURE_SETTINGS` is granted (Step 2), opening ADB Auto-Enable automatically configures and enables the accessibility service.
->
-> - **Manual Setup via ADB:** Run the following command from your PC:
->
->   ```bash
->   adb shell "settings put secure enabled_accessibility_services eu.project_simple.adbautoenable/eu.project_simple.adbautoenable.AdbPopupAccessibilityService && settings put secure accessibility_enabled 1"
->   ```
->
-> - **Open Standard Android Accessibility UI:** To launch the native AOSP 2D settings window on Quest:
->
->   ```bash
->   adb shell am start -a android.settings.ACCESSIBILITY_SETTINGS -p com.android.settings
->   ```
+Use JDK 17, Android SDK Platform 36 and the checked-in Gradle wrapper. The minimum Android API is 30. The target stays at 34 for [Meta’s current Horizon OS baseline](https://developers.meta.com/vr/resources/publish-mobile-manifest/). This is a sideloaded development utility.
 
-### 4. Launch the app
-
-Open **ADB Auto-Enable** from the app launcher. The GUI displays:
-
-- **Watchdog status & toggle:** View if the background watchdog service is running, with an on/off toggle.
-- **ADB Wireless status & toggle:** Manually enable or disable wireless ADB debugging.
-- **Network & active ports:** Displays your device's Wi-Fi IP and all active ADB ports (dynamic TLS mDNS port, standard TCP/IP port 5555).
-- **Health & permission checks:** Clear indicators and direct setup actions for `WRITE_SECURE_SETTINGS` and the Accessibility service.
-
-## Troubleshooting
-
-**Check permission status:**
-
-```bash
-adb shell dumpsys package eu.project_simple.adbautoenable | grep WRITE_SECURE_SETTINGS
+```sh
+./gradlew testDebugUnitTest lintDebug assembleDebug
 ```
 
-Expected output: `android.permission.WRITE_SECURE_SETTINGS: granted=true`
+On Windows use `gradlew.bat`. The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. For `assembleRelease`, provide the environment variables `KEYSTORE_FILE` (absolute path), `KEYSTORE_PASSWORD`, `KEY_ALIAS` and `KEY_PASSWORD`. Keep your signing material private. Updating an installed copy requires the same signing key.
 
-**Check accessibility service state:**
-
-```bash
-adb shell settings get secure enabled_accessibility_services
-adb shell settings get secure accessibility_enabled
-```
-
-Expected output:
-
-- `enabled_accessibility_services`: contains `eu.project_simple.adbautoenable/eu.project_simple.adbautoenable.AdbPopupAccessibilityService`
-- `accessibility_enabled`: `1`
-
-**Check wireless ADB state:**
-
-```bash
-adb shell settings get global adb_wifi_enabled
-```
-
-Expected: `1`
-
-**Connect wirelessly:**
-
-```bash
-# Standard port 5555
-adb connect <DEVICE_IP>:5555
-
-# Or TLS pairing port (Android 11+ dynamic port shown in the app)
-adb connect <DEVICE_IP>:<TLS_PORT>
-```
-
-**Force-restart the app & service:**
-
-```bash
-adb shell am force-stop eu.project_simple.adbautoenable
-adb shell am start -n eu.project_simple.adbautoenable/.MainActivity
-```
-
-**View live logs:**
-
-```bash
-adb logcat -s ADBAutoEnable ADBAutoEnable.A11y ADBAutoEnable.Discovery MainActivity
-```
-
-**Reset permissions if stuck:**
-
-```bash
-adb shell cmd appops reset eu.project_simple.adbautoenable
-adb shell pm grant eu.project_simple.adbautoenable android.permission.WRITE_SECURE_SETTINGS
-```
-
----
-
-Technical blog post : https://arthurbrugiere.fr/blog/2026/05/mq3-wireless-adb/
+See [the review and hardware test plan](REVIEW.md) for what changed, test coverage and limitations. The upstream MIT license and original project credits are retained.
